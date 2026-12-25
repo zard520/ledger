@@ -54,11 +54,16 @@
 <div id="app"><div id="banner" class="flex between"></div><div id="page"></div></div>
 <div id="shade"><div id="modal"></div></div>
 <script>
-const CATS = ['식비', '의료', '교통', '생활용품', '외식', '기타'];
+const CATS = ['식비', '의료', '교통', '생활용품', '외식', '보험·공과', '기타'];
 let data, cfg, offset = 0, view = 'home', tab = 'cat', query = '', rec, zoom = 1;
 const $ = id => document.getElementById(id);
 const won = n => n.toLocaleString('ko-KR') + '원';
-const sum = list => list.reduce((a, r) => a + r.amount, 0);
+const total = list => list.reduce((a, r) => a + r.amount, 0);
+const isIncome = r => r.kind === '수입';
+const isSpend = r => r.kind !== '수입' && r.kind !== '제외';
+const sum = list => total(list.filter(isSpend));
+const income = list => total(list.filter(isIncome));
+const signed = n => (n > 0 ? '+' : n < 0 ? '−' : '') + won(Math.abs(n));
 const store = {
   get() { try { return JSON.parse(localStorage.getItem('ledger')); } catch (e) { return null; } },
   set(v) { try { localStorage.setItem('ledger', JSON.stringify(v)); } catch (e) {} }
@@ -73,12 +78,13 @@ function el(tag, props, ...kids) {
 const div = (cls, ...kids) => el('div', { className: cls || '' }, ...kids);
 const btn = (text, cls, onclick) => el('button', { type: 'button', textContent: text, className: cls || '', onclick });
 
-const guess = s => /병원|약국|의원|치과|한의/.test(s) ? '의료'
+const guess = s => /손보|보험|생명|화재|전기|전력|가스|수도|통신|관리비/.test(s) ? '보험·공과'
+  : /병원|약국|의원|치과|한의/.test(s) ? '의료'
   : /스타벅스|카페|커피|식당|분식|치킨|피자|국밥|갈비/.test(s) ? '외식'
   : /시장|마트|반찬|두부|빵|김밥|식품|정육|청과|수산/.test(s) ? '식비'
   : /택시|버스|주유|지하철|철도/.test(s) ? '교통'
   : /다이소|생활|철물/.test(s) ? '생활용품' : '기타';
-const catOf = r => r.category || guess(r.shop);
+const catOf = r => r.kind === '수입' ? '수입' : r.kind === '제외' ? '합계 제외' : r.category || guess(r.shop);
 
 function timeKey(t) {
   const m = String(t).match(/(오전|오후)?\s*(\d{1,2}):(\d{2})/);
@@ -149,37 +155,48 @@ addEventListener('popstate', e => { view = (e.state && e.state.view) || 'home'; 
 
 function row(r, sub) {
   const left = div('', r.shop, el('small', { textContent: sub(r) }));
-  return el('div', { className: 'row', onclick: () => form(r) }, left, el('b', { textContent: won(r.amount) }));
+  return el('div', { className: 'row', onclick: () => form(r) }, left, el('b', { textContent: (isIncome(r) ? '+' : '') + won(r.amount), style: isIncome(r) ? 'color:#5fd3a0' : r.kind === '제외' ? 'color:#7d8a82' : '' }));
 }
 const title = text => div('flex block', btn('‹ 돌아가기', 'back', () => history.back()),
   el('b', { textContent: text, style: 'font-size:22px' }), el('span', { className: 'gray', textContent: '부모님 가계부' }));
 const cardHead = (text, label, fn) => div('head', text, btn(label + ' ›', 'pill', fn));
 
 function home() {
-  const rows = monthRows(offset), total = sum(rows);
-  const card = sum(rows.filter(r => r.kind === '카드')), cash = sum(rows.filter(r => r.kind === '현금'));
-  const pct = n => total > 0 ? '전체의 ' + Math.round(n / total * 100) + '%' : '';
-  const half = (name, n, style) => el('div', { style }, div('gray', name), div('mid', won(n)), el('small', { className: 'gray', textContent: pct(n) }));
+  const rows = monthRows(offset), spent = sum(rows), got = income(rows);
+  const by = k => total(rows.filter(r => r.kind === k));
+  const pct = n => spent > 0 ? Math.round(n / spent * 100) + '%' : '';
+  const part = (name, n, i) => el('div', { style: i ? 'border-left:1px solid #354039;padding-left:8px' : '' },
+    el('div', { className: 'gray', textContent: name, style: 'font-size:13px' }),
+    el('div', { textContent: won(n), style: 'font-size:17px;font-weight:bold;margin:3px 0' }),
+    el('small', { className: 'gray', textContent: pct(n) }));
   const prev = btn('‹', 'round', () => { offset--; render(); });
   const next = btn('›', 'round', () => { offset++; render(); });
   next.disabled = offset >= 0;
   const me = div('seg', btn('부모님', 'on'), btn('나', '', () => banner('"나" 가계부는 아직 준비 중이에요.')));
   const pick = btn(monthName(monthKey(offset)) + ' ▾', '', months);
   pick.style.cssText = 'border-radius:20px;padding:9px 14px';
+  const month = offset ? Number(monthKey(offset).slice(5)) + '월' : '이번달';
+  const sumCard = (name, text, color, label, fn) => div('card', cardHead(name, label, fn),
+    el('div', { className: 'big', textContent: text, style: 'font-size:29px;color:' + color }));
 
   return [
     div('flex between', me, div('flex', prev, pick, next)),
+    el('div', { className: 'grid block', style: 'grid-template-columns:1fr 1fr 1fr' },
+      sumCard(month + ' 수입', won(got), '#5fd3a0', '내역', () => go('income')),
+      sumCard(month + ' 지출', won(spent), '#f2f4f2', '내역', () => go('month')),
+      sumCard('차액', signed(got - spent), got >= spent ? '#8fc7ff' : '#ff9d8a', '비교', () => { tab = 'flow'; go('compare'); })),
     div('grid block',
-      div('card', cardHead(offset ? monthName(monthKey(offset)) : '이번달', '내역 보기', () => go('month')), div('big', won(total))),
-      div('card', cardHead('오늘', '내역 보기', () => go('today')), div('big', won(sum(todayRows())))),
-      div('card', cardHead(offset ? '선택한 달 사용' : '이번달 사용', '지난달 비교', () => go('compare')),
-        div('grid block', half('카드 사용', card, ''), half('현금 사용', cash, 'border-left:1px solid #354039;padding-left:12px'))),
+      div('card', cardHead(month + ' 사용', '지난달 비교', () => { tab = 'cat'; go('compare'); }),
+        el('div', { className: 'grid block', style: 'grid-template-columns:1fr 1fr 1fr;gap:6px' },
+          part('카드', by('카드'), 0), part('현금', by('현금'), 1), part('계좌 출금', by('계좌'), 2)),
+        el('div', { className: 'row block', style: 'border-top:1px solid #354039;padding-top:10px', onclick: () => go('today') },
+          '오늘 지출', el('b', { textContent: won(sum(todayRows())) + ' ›', style: 'font-size:22px' }))),
       div('card', cardHead('최근 내역', '더 보기', () => { query = ''; go('all'); }),
         ...newest(rows).slice(0, 3).map(r => row(r, x => day(x) + '일 · ' + catOf(x))))),
     div('flex block',
       el('button', { className: 'main', textContent: '🎤 눌러서 말하기', onclick: () => listen(spoken), style: 'flex:1;height:58px;border-radius:16px;font-size:21px' }),
       el('button', { textContent: '직접 입력', onclick: () => form(), style: 'width:92px;height:58px;border-radius:16px;border:1px solid #354039' })),
-    div('gray center block', '예: “시장에서 삼만 원 썼어”')
+    div('gray center block', '예: “시장에서 삼만 원 썼어” · “용돈 오만 원 받았어”')
   ];
 }
 
@@ -189,9 +206,11 @@ function months() {
 }
 
 function dayList(name, rows, period, sub) {
+  const money = (label, text) => div('', div('gray', label), div('mid', text));
+  const got = income(rows), spent = sum(rows);
   return [title(name),
     div('card block flex between',
-      div('', div('gray', '합계'), div('big', won(sum(rows)))),
+      money('수입', won(got)), money('지출', won(spent)), money('차액', signed(got - spent)),
       el('div', { className: 'gray', style: 'text-align:right' }, div('', period), div('', rows.length + '건'))),
     div('card block',
       div('gray', '오래된 내역부터 보여줘요. 한 줄을 누르면 고칠 수 있어요.'),
@@ -207,7 +226,7 @@ function allList() {
     const groups = [...new Set(newest(rows).map(r => r.date.slice(0, 7)))];
     result.replaceChildren(div('gray block', '모두 ' + rows.length + '건'), ...groups.map(k => {
       const list = rows.filter(r => r.date.startsWith(k));
-      return div('card block', div('head', monthName(k), el('span', { className: 'gray', textContent: '합계 ' + won(sum(list)) })),
+      return div('card block', div('head', monthName(k), el('span', { className: 'gray', textContent: '수입 ' + won(income(list)) + ' · 지출 ' + won(sum(list)) })),
         ...newest(list).map(r => row(r, x => day(x) + '일 · ' + catOf(x))));
     }));
   };
@@ -225,20 +244,23 @@ function compare() {
   const limit = offset === 0 ? Number(data.today.slice(8)) : 31;
   const now = monthRows(offset).filter(r => day(r) <= limit), old = monthRows(offset - 1).filter(r => day(r) <= limit);
   const mm = k => Number(k.slice(5)) + '월';
-  const change = d => d === 0 ? '같아요' : won(Math.abs(d)) + (d > 0 ? ' 더 썼어요' : ' 덜 썼어요');
-  const names = tab === 'cat' ? CATS.concat([...new Set(now.concat(old).map(catOf))].filter(c => !CATS.includes(c)))
-    : ['카드', '현금'].concat(now.concat(old).some(r => r.kind === '기타') ? ['기타'] : []);
-  const pickRows = (rows, n) => rows.filter(r => (tab === 'cat' ? catOf(r) : r.kind) === n);
-  const items = names.map(n => ({ label: tab === 'cat' ? n : n + ' 사용', a: sum(pickRows(now, n)), b: sum(pickRows(old, n)) }));
+  const change = (d, got) => d === 0 ? '같아요' : won(Math.abs(d)) + (got ? (d > 0 ? ' 더 들어왔어요' : ' 덜 들어왔어요') : (d > 0 ? ' 더 썼어요' : ' 덜 썼어요'));
+  const spends = now.concat(old).filter(isSpend);
+  const names = tab === 'flow' ? ['수입', '지출']
+    : tab === 'cat' ? CATS.concat([...new Set(spends.map(catOf))].filter(c => !CATS.includes(c)))
+    : ['카드', '현금', '계좌'].concat(spends.some(r => r.kind === '기타') ? ['기타'] : []);
+  const pickRows = (rows, n) => tab === 'flow' ? rows.filter(n === '수입' ? isIncome : isSpend)
+    : rows.filter(r => isSpend(r) && (tab === 'cat' ? catOf(r) : r.kind) === n);
+  const items = names.map(n => ({ label: tab === 'kind' ? n + ' 사용' : n, a: total(pickRows(now, n)), b: total(pickRows(old, n)) }));
   const max = Math.max(1, ...items.flatMap(i => [i.a, i.b]));
   const bar = (v, cls) => div('barline', el('div', { className: 'bar ' + cls, style: 'width:' + Math.max(0, v) / max * 85 + '%' }), v.toLocaleString('ko-KR'));
   const range = k => k.slice(0, 4) + '년 ' + mm(k) + (offset === 0 ? ' 1일~' + limit + '일' : ' 전체');
   const legend = (color, text) => el('span', {}, el('span', { className: 'dot', style: 'background:' + color }), text);
   const tabBtn = (id, text) => btn(text, tab === id ? 'on' : '', () => { tab = id; render(); });
-  const name = tab === 'cat' ? '분류별 비교' : '카드·현금별 비교';
+  const name = tab === 'cat' ? '분류별 지출 비교' : tab === 'kind' ? '결제수단별 지출 비교' : '수입·지출 비교';
 
   return [title('지난달과 비교'),
-    div('seg wide block', tabBtn('cat', '분류별'), tabBtn('kind', '카드·현금별')),
+    div('seg wide block', tabBtn('flow', '수입·지출'), tabBtn('cat', '분류별'), tabBtn('kind', '결제수단별')),
     div('card block center',
       div('gray', range(nowKey) + ' · 지난달 ' + range(oldKey).slice(6)),
       el('div', { style: 'font-size:21px;font-weight:bold;margin:8px 0', textContent: '지난달' + (offset === 0 ? ' 같은 기간' : '') + '보다 ' + change(sum(now) - sum(old)) + (sum(now) === sum(old) ? '' : '.') }),
@@ -247,13 +269,14 @@ function compare() {
       ...items.map(i => div('flex block', el('b', { textContent: i.label, style: 'width:70px;text-align:right;font-size:13px' }),
         el('div', { style: 'flex:1;border-left:1px solid #354039;padding:3px 0' }, bar(i.a, ''), bar(i.b, 'old')))),
       ...items.map(i => div('row', i.label, el('span', { style: 'font-weight:normal' },
-        mm(nowKey) + ' ' + won(i.a) + ' · ' + mm(oldKey) + ' ' + won(i.b) + '  ', el('b', { textContent: change(i.a - i.b) })))))];
+        mm(nowKey) + ' ' + won(i.a) + ' · ' + mm(oldKey) + ' ' + won(i.b) + '  ', el('b', { textContent: change(i.a - i.b, i.label === '수입') })))))];
 }
 
 function render() {
   if (!data) return;
-  const nodes = view === 'month' ? dayList(offset ? monthName(monthKey(offset)) + ' 내역' : '이번달 내역', monthRows(offset), monthName(monthKey(offset)), r => day(r) + '일 ' + timeText(r.time) + ' · ' + catOf(r) + ' · ' + r.kind)
-    : view === 'today' ? dayList('오늘 내역', todayRows(), monthName(data.today.slice(0, 7)) + ' ' + Number(data.today.slice(8)) + '일', r => timeText(r.time) + ' · ' + catOf(r) + ' · ' + r.kind)
+  const nodes = view === 'income' ? dayList(monthName(monthKey(offset)) + ' 수입', monthRows(offset).filter(isIncome), monthName(monthKey(offset)), r => day(r) + '일 ' + timeText(r.time))
+    : view === 'month' ? dayList(offset ? monthName(monthKey(offset)) + ' 내역' : '이번달 내역', monthRows(offset), monthName(monthKey(offset)), r => day(r) + '일 ' + timeText(r.time) + ' · ' + catOf(r) + (isSpend(r) ? ' · ' + r.kind : ''))
+    : view === 'today' ? dayList('오늘 내역', todayRows(), monthName(data.today.slice(0, 7)) + ' ' + Number(data.today.slice(8)) + '일', r => timeText(r.time) + ' · ' + catOf(r) + (isSpend(r) ? ' · ' + r.kind : ''))
     : view === 'all' ? allList() : view === 'compare' ? compare() : home();
   $('page').replaceChildren(...nodes);
   fit();
@@ -278,7 +301,7 @@ function form(r = {}) {
     btn(c, 'opt' + (c === current() ? ' on' : ''), () => { choose(c); draw(); })));
   const draw = () => {
     options(cats, CATS, () => category, c => { category = c; picked = true; });
-    options(kinds, ['현금', '카드', '기타'], () => kind, c => kind = c);
+    options(kinds, ['현금', '카드', '계좌', '수입', '제외'], () => kind, c => kind = c);
   };
   shop.oninput = () => { if (!picked) { category = guess(shop.value); draw(); } };
 
@@ -297,8 +320,8 @@ function form(r = {}) {
   openModal(...[
     div('head', r.id ? '내역 고치기' : '새 내역 입력', btn('×', 'round', closeModal)),
     div('gray', '부모님 가계부'),
-    div('label', '상호명'), shop, div('label', '금액 (원)'), amount, div('label', '분류'), cats,
-    div('label', '날짜'), date, div('label', '결제수단'), kinds, div('label', '메모 (선택)'), memo,
+    div('label', '상호명·내용'), shop, div('label', '금액 (원)'), amount, div('label', '분류'), cats,
+    div('label', '날짜'), date, div('label', '종류 (합계에서 빼려면 ‘제외’)'), kinds, div('label', '메모 (선택)'), memo,
     save, remove, btn('취소', 'action', closeModal)].filter(Boolean));
 }
 
@@ -339,7 +362,9 @@ function parse(text) {
 }
 function spoken(text) {
   const p = parse(text);
-  form({ shop: p.shop, amount: p.amount, kind: '현금' });
+  const got = /받았|받음|입금|들어왔|수입/.test(text);
+  const shop = got ? p.shop.replace(/받았어요?|받았다|받음|입금|들어왔어요?|수입/g, '').trim() : p.shop;
+  form({ shop, amount: p.amount, kind: got ? '수입' : '현금' });
 }
 
 function fit() {
