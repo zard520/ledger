@@ -128,8 +128,11 @@ async function load() {
   }
 }
 
+let bannerTimer;
 function banner(text) {
   const b = $('banner');
+  clearTimeout(bannerTimer);
+  if (text) bannerTimer = setTimeout(() => banner(''), 5000);
   b.style.display = text ? 'flex' : 'none';
   b.replaceChildren(el('span', { textContent: text }), btn('×', '', () => banner('')));
 }
